@@ -20,10 +20,10 @@ import {
 	type DriveEpisodeIdentity,
 	deriveDriveEpisodeAttemptId,
 	isDriveEpisodeCaptureEnabled,
-	isFrozenDriveEpisodeWorkerSource,
 	mintDriveEpisodeIdentity,
 	reportDriveEpisodeLaunchWarning,
 	resolveDriveEpisodeWorker,
+	requireDriveWorkerAgent,
 	resolveFrozenDriveEpisodeWorker,
 } from "../../lib/driver/episode-identity.ts";
 import { formatError } from "../../lib/driver/errors.ts";
@@ -369,8 +369,7 @@ function trustedDriveWorkerSource(
 	const { selection, reconcilePriorAttempt, frozenEpisodeSource } = context;
 	return selection.episodeCaptureEnabled &&
 		!reconcilePriorAttempt &&
-		frozenEpisodeSource !== undefined &&
-		isFrozenDriveEpisodeWorkerSource(frozenEpisodeSource)
+		frozenEpisodeSource !== undefined
 		? frozenEpisodeSource
 		: undefined;
 }
@@ -388,9 +387,7 @@ async function loadDriveEpisodeRuntime(
 		selection.mode === "inline" &&
 		selection.backendName === "cosmonauts-subagent";
 	const needsEpisodeRuntime =
-		selection.episodeCaptureEnabled &&
-		(frozenEpisodeSource === undefined ||
-			(!reconcilePriorAttempt && trustedFrozenWorkerSource === undefined));
+		selection.episodeCaptureEnabled && !reconcilePriorAttempt;
 	if (!needsExecutionRuntime && !needsEpisodeRuntime) return undefined;
 	try {
 		return await createDriveRuntime(selection.projectRoot);
@@ -2012,6 +2009,7 @@ async function createBackend(
 		},
 	);
 	return createCosmonautsSubagentBackend({
+		workerAgent: requireDriveWorkerAgent(executionRuntime),
 		spawner,
 		cwd: projectRoot,
 		domainContext: executionRuntime.domainContext,

@@ -1,5 +1,6 @@
+import { loadNamedChains } from "../lib/chains/loader.ts";
 import { join } from "node:path";
-import { parseChain } from "../lib/orchestration/chain-parser.ts";
+import { selectChain } from "../lib/orchestration/chain-selection.ts";
 import { ChainProfiler } from "../lib/orchestration/chain-profiler.ts";
 import {
 	derivePlanSlug,
@@ -38,7 +39,7 @@ export async function executeChainExpression({
 		skillPaths,
 	} = runtime;
 
-	const steps = parseChain(chainExpr, registry, domainContext);
+	const { steps, episodes } = selectChain(chainExpr, await loadNamedChains(cwd, runtime.chains));
 	injectUserPrompt(steps, options.prompt);
 
 	let profiler: ChainProfiler | undefined;
@@ -60,6 +61,9 @@ export async function executeChainExpression({
 
 	try {
 		const chainConfig = {
+			episodes,
+			chainAdapter: runtime.chainAdapter,
+			defaultModel: runtime.defaultModel,
 			steps,
 			projectRoot: cwd,
 			domainContext,

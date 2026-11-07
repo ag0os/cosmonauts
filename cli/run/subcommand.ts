@@ -153,7 +153,7 @@ async function resolveRunChainExpression({
 			input,
 			name: chain.name,
 			description: chain.description,
-			expression: chain.chain,
+			expression: chain.name,
 		};
 	} catch (error) {
 		if (!isUnknownNamedChainError(error, input) || namedOnly) {

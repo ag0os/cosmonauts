@@ -23,6 +23,7 @@ import {
 	mintDriveEpisodeIdentity,
 	reportDriveEpisodeLaunchWarning,
 	resolveDriveEpisodeWorker,
+	requireDriveWorkerAgent,
 } from "../../driver/episode-identity.ts";
 import { formatError } from "../../driver/errors.ts";
 import { DEFAULT_TASK_TIMEOUT_MS } from "../../driver/run-one-task.ts";
@@ -514,6 +515,7 @@ function createBackend(
 				},
 			);
 			return createCosmonautsSubagentBackend({
+		workerAgent: requireDriveWorkerAgent(runtime),
 				spawner,
 				cwd,
 				domainContext: runtime.domainContext,

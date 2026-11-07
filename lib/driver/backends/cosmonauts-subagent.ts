@@ -12,7 +12,7 @@ import type { Backend } from "./types.ts";
 
 interface CosmonautsSubagentBackendDeps {
 	spawner: AgentSpawner;
-	defaultRole?: string;
+	workerAgent: string;
 	cwd: string;
 	domainContext?: string;
 	projectSkills?: readonly string[];
@@ -34,12 +34,7 @@ export function createCosmonautsSubagentBackend(
 		name: "cosmonauts-subagent",
 		capabilities: { canCommit: true, isolatedFromHostSource: false },
 		async run(invocation) {
-			// `role` is a session-path/label component (session-factory builds
-			// `${role}-<uuid>.jsonl`), so it must stay the plain worker role — a
-			// qualified id like "coding/worker" would fork the session/manifest
-			// layout. Frozen worker SELECTION flows through `agentReference` below,
-			// which resolveSpawnAgent prioritizes over `role`.
-			const role = deps.defaultRole ?? "worker";
+			const role = deps.workerAgent;
 			const prompt = await readFile(invocation.promptPath, "utf-8");
 			const start = Date.now();
 			const result = await deps.spawner.spawn({

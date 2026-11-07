@@ -8,7 +8,6 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { AgentRegistry } from "../agents/index.ts";
-import { roleToConfigKey } from "../agents/qualified-role.ts";
 import type { ModelConfig, ThinkingConfig } from "./types.ts";
 
 const builtinModelCatalog = builtinModels();
@@ -34,14 +33,7 @@ export function getModelForRole(
 	registry?: AgentRegistry,
 	domainContext?: string,
 ): string {
-	// Check explicit override from ModelConfig
-	if (models) {
-		const configKey = roleToConfigKey(role);
-		if (configKey) {
-			const override = models[configKey];
-			if (override) return override;
-		}
-	}
+	if (models?.[role]) return models[role];
 
 	// Check agent definition for model
 	const def = registry?.get(role, domainContext);
@@ -72,14 +64,7 @@ export function getThinkingForRole(
 	registry?: AgentRegistry,
 	domainContext?: string,
 ): ThinkingLevel | undefined {
-	// Check explicit override from ThinkingConfig
-	if (thinking) {
-		const configKey = roleToConfigKey(role);
-		if (configKey) {
-			const override = thinking[configKey];
-			if (override) return override;
-		}
-	}
+	if (thinking?.[role]) return thinking[role];
 
 	// Check agent definition for thinkingLevel
 	const def = registry?.get(role, domainContext);

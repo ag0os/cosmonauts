@@ -1,3 +1,4 @@
+import { splitRole, qualifyRole } from "../agents/qualified-role.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	loadProjectConfig,
@@ -32,11 +33,11 @@ export async function isDriveEpisodeCaptureEnabled(
 }
 
 export function resolveDriveEpisodeWorker(
-	runtime: Pick<CosmonautsRuntime, "agentRegistry" | "domainContext">,
+	runtime: Pick<CosmonautsRuntime, "agentRegistry" | "domainContext" | "workerAgent">,
 ): SpawnAgentResolution | undefined {
 	try {
 		const resolution = resolveSpawnAgent(runtime.agentRegistry, {
-			role: "coding/worker",
+			role: requireDriveWorkerAgent(runtime),
 			domainContext: runtime.domainContext,
 			agentReference: undefined,
 		});
@@ -52,13 +53,14 @@ export function resolveDriveEpisodeWorker(
 
 export function isFrozenDriveEpisodeWorkerSource(
 	episodeSource: string,
+	workerAgent: string,
 ): boolean {
 	const parsed = parseDriveEpisodeSource(episodeSource);
-	return parsed?.agentId === "worker";
+	return parsed?.agentId === splitRole(workerAgent).id;
 }
 
 export function resolveFrozenDriveEpisodeWorker(
-	runtime: Pick<CosmonautsRuntime, "agentRegistry" | "domainContext">,
+	runtime: Pick<CosmonautsRuntime, "agentRegistry" | "domainContext" | "workerAgent">,
 	episodeSource: string,
 ): SpawnAgentResolution | undefined {
 	try {
@@ -69,14 +71,17 @@ export function resolveFrozenDriveEpisodeWorker(
 			);
 		}
 		const { role, agentId } = parsed;
+		const worker = splitRole(requireDriveWorkerAgent(runtime));
+		if (agentId !== worker.id) throw new Error("Frozen source does not match declared workerAgent.");
+		const requestedDomain = worker.domain ?? runtime.domainContext ?? "";
 		const reference = {
 			requested: {
-				role: "coding",
+				role: requestedDomain,
 				agentId,
-				qualifiedId: `coding/${agentId}`,
+				qualifiedId: qualifyRole(worker.id, requestedDomain),
 			},
 			resolved: { role, agentId, qualifiedId: episodeSource },
-			binding: { role: "coding", domainId: role, source: "default" as const },
+			binding: { role: requestedDomain, domainId: role, source: "default" as const },
 		};
 		const resolution = resolveSpawnAgent(runtime.agentRegistry, {
 			role: reference.requested.qualifiedId,
@@ -140,4 +145,10 @@ export function reportDriveEpisodeLaunchWarning(reason: unknown): void {
 	} catch {
 		// Identity capture and its warning are both non-load-bearing.
 	}
+}
+
+/** Execution requires an explicitly declared worker; episode paths catch this as a nonfatal skip. */
+export function requireDriveWorkerAgent(runtime: Pick<CosmonautsRuntime, "workerAgent">): string {
+	if (!runtime.workerAgent) throw new Error("Drive requires workerAgent from the consumer runtime.");
+	return runtime.workerAgent;
 }

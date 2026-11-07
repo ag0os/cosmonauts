@@ -9,11 +9,9 @@
  *   Qualified:    "coding/planner -> coding/worker"
  *   Single:       "planner"
  *
- * Loop behavior is determined by the role's lifecycle, not the DSL.
+ * Parsing determines topology only; normalization resolves declarations.
  */
 
-import type { AgentRegistry } from "../agents/index.ts";
-import { InternalAgentAccessError } from "../agents/resolver.ts";
 import type { ChainStage, ChainStep, ParallelGroupStep } from "./types.ts";
 
 // ============================================================================
@@ -57,51 +55,13 @@ function splitOnTopLevelArrows(expression: string): string[] {
 	return parts;
 }
 
-/** Resolve a stage name to a ChainStage using the registry. */
-function resolveStage(
-	name: string,
-	registry: AgentRegistry,
-	domainContext: string | undefined,
-	requesterDomain: string | undefined,
-): ChainStage {
-	const result = registry.resolveReferenceResult(
-		name,
-		domainContext,
-		requesterDomain,
-	);
-	if (result.kind === "internal") {
-		throw new InternalAgentAccessError({
-			requestedId: name,
-			domain: result.domain,
-			agent: result.agent,
-			requesterDomain,
-		});
-	}
-	const reference =
-		result.kind === "found"
-			? (result.reference ??
-				registry.resolveReference(name, domainContext, requesterDomain)
-					?.reference)
-			: undefined;
-	const agentReference =
-		reference &&
-		(reference.binding.source !== "default" ||
-			reference.requested.qualifiedId !== reference.resolved.qualifiedId)
-			? reference
-			: undefined;
-	return {
-		name,
-		...(agentReference !== undefined && { agentReference }),
-		loop: result.kind === "found" ? result.definition.loop : false,
-	};
+function resolveStage(name: string): ChainStage {
+	return { name };
 }
 
 /** Validate and parse a single sequential token into a ChainStage. */
 function parseSequentialToken(
 	raw: string,
-	registry: AgentRegistry,
-	domainContext: string | undefined,
-	requesterDomain: string | undefined,
 ): ChainStage {
 	const name = raw.trim().toLowerCase();
 
@@ -115,15 +75,12 @@ function parseSequentialToken(
 		);
 	}
 
-	return resolveStage(name, registry, domainContext, requesterDomain);
+	return resolveStage(name);
 }
 
 /** Parse a bracket-group token `[a, b, c]` into a ParallelGroupStep. */
 function parseBracketGroup(
 	token: string,
-	registry: AgentRegistry,
-	domainContext: string | undefined,
-	requesterDomain: string | undefined,
 ): ParallelGroupStep {
 	const inner = token.slice(1, -1).trim();
 
@@ -158,13 +115,8 @@ function parseBracketGroup(
 			);
 		}
 
-		const stage = resolveStage(name, registry, domainContext, requesterDomain);
+		const stage = resolveStage(name);
 
-		if (stage.loop) {
-			throw new Error(
-				`Loop stage "${name}" cannot be used inside a parallel group. Loop stages must run sequentially.`,
-			);
-		}
 
 		return stage;
 	});
@@ -185,9 +137,6 @@ function parseBracketGroup(
 /** Parse a fan-out token `role[n]` into a ParallelGroupStep. */
 function parseFanOut(
 	match: RegExpMatchArray,
-	registry: AgentRegistry,
-	domainContext: string | undefined,
-	requesterDomain: string | undefined,
 ): ParallelGroupStep {
 	const [, rawRole = "", rawCount = "0"] = match;
 	const role = rawRole.toLowerCase();
@@ -199,13 +148,8 @@ function parseFanOut(
 		);
 	}
 
-	const stage = resolveStage(role, registry, domainContext, requesterDomain);
+	const stage = resolveStage(role);
 
-	if (stage.loop) {
-		throw new Error(
-			`Loop stage "${role}" cannot be used in a fan-out. Loop stages must run sequentially.`,
-		);
-	}
 
 	const stages = Array.from({ length: count }, () => ({
 		...stage,
@@ -258,9 +202,6 @@ function parseFanOut(
  */
 export function parseChain(
 	expression: string,
-	registry: AgentRegistry,
-	domainContext?: string,
-	requesterDomain = domainContext,
 ): ChainStep[] {
 	const trimmed = expression.trim();
 
@@ -280,7 +221,7 @@ export function parseChain(
 
 		if (token.startsWith("[")) {
 			steps.push(
-				parseBracketGroup(token, registry, domainContext, requesterDomain),
+				parseBracketGroup(token),
 			);
 			continue;
 		}
@@ -288,13 +229,13 @@ export function parseChain(
 		const fanOutMatch = token.match(FAN_OUT_RE);
 		if (fanOutMatch) {
 			steps.push(
-				parseFanOut(fanOutMatch, registry, domainContext, requesterDomain),
+				parseFanOut(fanOutMatch),
 			);
 			continue;
 		}
 
 		steps.push(
-			parseSequentialToken(token, registry, domainContext, requesterDomain),
+			parseSequentialToken(token),
 		);
 	}
 

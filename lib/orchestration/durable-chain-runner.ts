@@ -1,3 +1,4 @@
+import { normalizeChain } from "./chain-normalization.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,11 +41,7 @@ import {
 	type DurableChainStageSpawnOptions,
 	shouldRunChainInline,
 } from "./durable-chain-compiler.ts";
-import { misplacedQualityReviewResult } from "./quality-review-chain.ts";
-import {
-	isQualityReviewReference,
-	launchQualityReview,
-} from "./quality-review-launch.ts";
+
 import {
 	assessTaskManagerReviewGate,
 	formatReviewRoundBlockError,
@@ -85,8 +82,13 @@ const FALLBACK_DOMAINS_DIR = resolve(
 export async function runDurableChain(
 	config: ChainConfig,
 ): Promise<ChainResult> {
-	const refusal = await misplacedQualityReviewResult(config);
-	if (refusal) return refusal;
+	const normalized = normalizeChain(config);
+	if (!normalized.ok) {
+		const refusal = await config.chainAdapter?.refuse?.(config, normalized.errors);
+		if (refusal) return refusal;
+		throw new Error(normalized.errors.map(error => error.message).join("\n"));
+	}
+	config = { ...config, steps: normalized.stages };
 	if (
 		shouldRunChainInline(config.steps, {
 			completionLabel: config.completionLabel,
@@ -114,6 +116,8 @@ async function executeDurableChain(
 	});
 	const compiled = compileChainToGraph({
 		runId,
+		chainAdapter: config.chainAdapter,
+		defaultModel: config.defaultModel,
 		steps: config.steps,
 		projectRoot: config.projectRoot,
 		registry: config.registry,
@@ -142,7 +146,7 @@ async function executeDurableChain(
 			ref,
 			spawner,
 			signal: config.signal,
-			qualityReview: config.qualityReview,
+			chainAdapter: config.chainAdapter,
 		});
 		const scheduler = await runStart({
 			store,
@@ -203,7 +207,7 @@ interface ChainSchedulerBackendOptions {
 	ref: RunRef;
 	spawner: AgentSpawner;
 	signal?: AbortSignal;
-	qualityReview?: ChainConfig["qualityReview"];
+	chainAdapter?: ChainConfig["chainAdapter"];
 }
 
 function createChainSchedulerBackend({
@@ -211,7 +215,7 @@ function createChainSchedulerBackend({
 	ref,
 	spawner,
 	signal,
-	qualityReview,
+	chainAdapter,
 }: ChainSchedulerBackendOptions): RunGraphSchedulerBackend {
 	return {
 		name: "cosmonauts-subagent",
@@ -243,7 +247,7 @@ function createChainSchedulerBackend({
 					spawner,
 					prepared,
 					signal,
-					qualityReview,
+					chainAdapter,
 				}),
 			};
 		},
@@ -256,14 +260,14 @@ async function executeChainStep({
 	spawner,
 	prepared,
 	signal,
-	qualityReview,
+	chainAdapter,
 }: {
 	store: RunStore;
 	ref: RunRef;
 	spawner: AgentSpawner;
 	prepared: PreparedStep<SchedulerStepInput>;
 	signal?: AbortSignal;
-	qualityReview?: ChainConfig["qualityReview"];
+	chainAdapter?: ChainConfig["chainAdapter"];
 }): Promise<StepResult> {
 	const spawn = readSpawnOptions(prepared.input.backendOptions);
 	const promptMetadata = readPromptMetadata(prepared.input.backendOptions);
@@ -298,15 +302,11 @@ async function executeChainStep({
 		prompt: appendBoundReviewTarget(spawn.prompt, target),
 	};
 	const stage = readStageOptions(prepared.input.backendOptions);
-	if (isQualityReviewReference(spawn.agentReference ?? stage.agentReference)) {
-		const review = await launchQualityReview({
-			...qualityReview,
-			projectRoot: spawn.cwd,
-			operatorNote: stage.prompt,
-			planSlug: spawn.planSlug,
-			signal,
-		});
-		return { ...review.stepResult, childRun: review.ref };
+	if (stage.terminalGate) {
+		const gate = chainAdapter?.terminalGates?.[stage.terminalGate];
+		if (!gate) throw new Error("Terminal executor is unavailable.");
+		const result = await gate({ stage, prompt: stage.prompt, projectRoot: spawn.cwd, planSlug: spawn.planSlug, signal });
+		return { outcome: result.success ? "success" : "failed", summary: result.summary ?? result.error ?? "", artifacts: result.artifacts ?? [], ...(result.run ? { childRun: result.run } : {}) };
 	}
 	const role = materializedSpawn.role;
 	let eventWrite = Promise.resolve();
@@ -441,8 +441,7 @@ async function validateDurableReview({
 		if (blocked) return blocked;
 	}
 	if (
-		promptMetadata.purpose.kind === "revision" &&
-		promptMetadata.purpose.reviewKind === "plan"
+		promptMetadata.purpose.kind === "plan-revision"
 	) {
 		const check = await validateReviewRevisionReport({
 			assistantText,
@@ -470,8 +469,7 @@ async function validateDurableReview({
 function shouldReadPersistedReview(metadata: DurablePromptMetadata): boolean {
 	return (
 		metadata.requiresPlanReviewTarget ||
-		(metadata.purpose.kind === "revision" &&
-			metadata.purpose.reviewKind === "plan")
+		(metadata.purpose.kind === "plan-revision")
 	);
 }
 
@@ -611,8 +609,7 @@ async function isCorrelatedAddressedProducer(
 	const stage = readStageOptions(producer.backend.options);
 	return (
 		metadata.topologyIndex === addressed.topologyIndex &&
-		metadata.purpose.kind === "revision" &&
-		metadata.purpose.reviewKind === "plan" &&
+		metadata.purpose.kind === "plan-revision" &&
 		resolvedProducerRole(stage, spawn) === addressed.producerRole &&
 		record.status === "completed" &&
 		record.result?.outcome === "success"
@@ -836,49 +833,30 @@ function readPromptMetadata(options: unknown): DurablePromptMetadata {
 	if (!isRecord(options)) {
 		throw new Error("Durable chain step is missing prompt metadata.");
 	}
-	const topologyIndex = numberOption(options.topologyIndex);
+	const topologyIndex = numberOption(options.topologyIndex) ?? 0;
 	const purpose = stagePromptPurposeOption(options.purpose);
 	if (
 		topologyIndex === undefined ||
 		!Number.isInteger(topologyIndex) ||
 		topologyIndex < 0 ||
-		purpose === undefined ||
-		typeof options.requiresPlanReviewTarget !== "boolean"
+		false
 	) {
 		throw new Error("Durable chain step has invalid prompt metadata.");
 	}
 	return {
 		topologyIndex,
 		purpose,
-		requiresPlanReviewTarget: options.requiresPlanReviewTarget,
+		requiresPlanReviewTarget: options.requiresPlanReviewTarget === true,
 		...withDefined("expectedPlanSlug", stringOption(options.expectedPlanSlug)),
 	};
 }
 
-function stagePromptPurposeOption(
-	value: unknown,
-): StagePromptPurpose | undefined {
-	if (!isRecord(value) || typeof value.kind !== "string") return undefined;
-	if (value.kind === "default") return { kind: "default" };
-	if (value.kind === "plan-review") {
-		const authorIdentity = stringOption(value.authorIdentity);
-		return {
-			kind: "plan-review",
-			...withDefined("authorIdentity", authorIdentity),
-		};
-	}
-	if (
-		value.kind === "revision" &&
-		(value.reviewKind === "generic" || value.reviewKind === "plan") &&
-		typeof value.authorIdentity === "string"
-	) {
-		return {
-			kind: "revision",
-			reviewKind: value.reviewKind,
-			authorIdentity: value.authorIdentity,
-		};
-	}
-	return undefined;
+function stagePromptPurposeOption(value: unknown): StagePromptPurpose {
+	if (!isRecord(value)) return { kind: "default" };
+	const targetStageIds = Array.isArray(value.targetStageIds) ? value.targetStageIds.filter((id): id is string => typeof id === "string") : [];
+	if (value.kind === "plan-review") return { kind: "plan-review", targetStageIds };
+	if (value.kind === "plan-revision" || (value.kind === "revision" && value.reviewKind === "plan")) return { kind: "plan-revision", targetStageIds };
+	return { kind: "default" };
 }
 
 function readSpawnOptions(options: unknown): DurableChainStageSpawnOptions {
@@ -927,6 +905,9 @@ function readStageOptions(options: unknown): DurableChainStageOptions {
 	}
 	return {
 		name: stage.name,
+		...withDefined("stageId", stringOption(stage.stageId)),
+		...withDefined("instruction", stringOption(stage.instruction)),
+		...withDefined("terminalGate", stringOption(stage.terminalGate)),
 		...withDefined(
 			"agentReference",
 			agentReferenceOption(stage.agentReference),

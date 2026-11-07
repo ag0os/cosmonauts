@@ -1,3 +1,4 @@
+import { normalizeChain, assertNormalizedStage } from "./chain-normalization.ts";
 import type { AgentRegistry } from "../agents/resolver.ts";
 import type { ResolvedAgentReference } from "../domains/bindings.ts";
 import type {
@@ -9,9 +10,6 @@ import { isParallelGroupStep } from "./chain-steps.ts";
 import { getModelForRole, getThinkingForRole } from "./model-resolution.ts";
 import type { StagePromptPurpose } from "./stage-prompts.ts";
 import {
-	buildStagePrompt,
-	deriveStagePromptPurpose,
-	requiresPlanReviewTarget,
 	resolvePlanSlug,
 } from "./stage-prompts.ts";
 import type {
@@ -24,6 +22,8 @@ import type {
 } from "./types.ts";
 
 interface CompileChainToGraphOptions {
+	chainAdapter?: import("./types.ts").ChainAdapter;
+	defaultModel?: string;
 	runId: string;
 	steps: readonly ChainStep[];
 	projectRoot: string;
@@ -61,6 +61,9 @@ interface ShouldRunChainInlineOptions {
 }
 
 export interface DurableChainStageOptions {
+	stageId?: string;
+	instruction?: string;
+	terminalGate?: string;
 	name: string;
 	agentReference?: ResolvedAgentReference;
 	loop: boolean;
@@ -107,6 +110,10 @@ interface CompileStageOptions {
 export function compileChainToGraph(
 	options: CompileChainToGraphOptions,
 ): CompiledChainGraph {
+	const normalized = normalizeChain({ ...options, steps: [...options.steps] });
+	if (!normalized.ok) throw new Error(normalized.errors.map(error => error.message).join("\n"));
+	options = { ...options, steps: normalized.stages };
+	if (shouldRunChainInline(options.steps, { completionLabel: options.completionLabel })) throw new Error("Cannot compile inline-only chain steps.");
 	const graphSteps: RunGraphStep[] = [];
 	const metadata: ChainCompilerStepMetadata[] = [];
 	let frontier: string[] = [];
@@ -119,12 +126,8 @@ export function compileChainToGraph(
 		const stages = isParallelGroupStep(step) ? step.stages : [step];
 		const promptContexts = stages.map((stage) => ({
 			stage,
-			purpose: deriveStagePromptPurpose(options.steps, topologyIndex, stage),
-			requiresPlanReviewTarget: requiresPlanReviewTarget(
-				options.steps,
-				topologyIndex,
-				stage,
-			),
+			purpose: stage.purpose ?? { kind: "default" as const },
+			requiresPlanReviewTarget: stage.requiresPlanReviewTarget ?? false,
 		}));
 		const stepIndex = topologyIndex + 1;
 
@@ -222,9 +225,10 @@ function compileStage(options: CompileStageOptions): {
 	graphStep: RunGraphStep;
 	metadata: ChainCompilerStepMetadata;
 } {
+	assertNormalizedStage(options.stage);
 	const stage = durableStageOptions(options.stage);
 	const promptMetadata = chainPromptMetadata(options);
-	const stepId = chainStepId({
+	const stepId = options.stage.stageId ?? chainStepId({
 		stageName: stage.name,
 		stepIndex: options.stepIndex,
 		memberIndex: options.memberIndex,
@@ -310,16 +314,8 @@ function durableStageSpawnOptions(
 			domainContext: options.domainContext,
 		}),
 		cwd: options.projectRoot,
-		model: getModelForRole(
-			stage.name,
-			options.models,
-			options.registry,
-			options.domainContext,
-		),
-		prompt: buildStagePrompt(stage, {
-			completionLabel: options.completionLabel,
-			purpose: options.purpose,
-		}),
+		model: stage.model ?? "",
+		prompt: stage.instruction ?? "",
 		...(options.projectSkills !== undefined && {
 			projectSkills: [...options.projectSkills],
 		}),
@@ -328,12 +324,7 @@ function durableStageSpawnOptions(
 		}),
 		...withDefined(
 			"thinkingLevel",
-			getThinkingForRole(
-				stage.name,
-				options.thinking,
-				options.registry,
-				options.domainContext,
-			),
+			stage.thinkingLevel,
 		),
 		...(options.compaction !== undefined && {
 			compaction: { ...options.compaction },
@@ -348,7 +339,10 @@ function durableStageOptions(stage: ChainStage): DurableChainStageOptions {
 		...(stage.agentReference !== undefined && {
 			agentReference: stage.agentReference,
 		}),
-		loop: stage.loop,
+		loop: stage.loop ?? false,
+		stageId: stage.stageId,
+		instruction: stage.instruction,
+		terminalGate: stage.terminalGate,
 		...(stage.prompt !== undefined && { prompt: stage.prompt }),
 	};
 }
@@ -361,7 +355,7 @@ function withDefined<Key extends string, Value>(
 }
 
 function stageHasCompletionCheck(stage: ChainStage): boolean {
-	return stage.completionCheck !== undefined;
+	return stage.completionCheck !== undefined || stage.completionPolicy?.kind === "state";
 }
 
 function chainStepId(options: {

@@ -1,9 +1,10 @@
+import { loadNamedChains } from "../../chains/loader.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { extractAgentIdFromSystemPrompt } from "../../agents/runtime-identity.ts";
 import type { MemoryWarning } from "../../memory/types.ts";
-import { parseChain } from "../../orchestration/chain-parser.ts";
+import { selectChain } from "../../orchestration/chain-selection.ts";
 import { runChain } from "../../orchestration/chain-runner.ts";
 import { injectUserPrompt } from "../../orchestration/chain-steps.ts";
 import { shouldRunChainInline } from "../../orchestration/durable-chain-compiler.ts";
@@ -74,7 +75,7 @@ function formatEpisodeWarning(warning: MemoryWarning): string {
 }
 
 function chainDenial(
-	steps: ReturnType<typeof parseChain>,
+	steps: import("../../orchestration/types.ts").ChainStep[],
 	callerRole: string,
 	runtime: CosmonautsRuntime,
 ): string | undefined {
@@ -112,11 +113,11 @@ export function registerChainTool(
 		name: "chain_run",
 		label: "Run Chain",
 		description:
-			'Run a chain of agent stages using the chain DSL. Supports sequential ("planner -> coordinator"), bracket-group ("planner -> [task-manager, reviewer] -> coordinator"), and fan-out ("coordinator -> reviewer[3]") syntax.',
+			'Run a chain of agent stages using the chain DSL. Supports sequential ("author -> executor"), bracket-group ("author -> [editor, inspector] -> executor"), and fan-out ("executor -> inspector[3]") syntax.',
 		parameters: Type.Object({
 			expression: Type.String({
 				description:
-					'Chain DSL expression. Examples: "planner -> task-manager -> coordinator" (sequential), "planner -> [task-manager, reviewer] -> coordinator" (bracket group), "coordinator -> reviewer[3]" (fan-out)',
+					'Chain DSL expression. Examples: "author -> editor -> executor" (sequential), "author -> [editor, inspector] -> executor" (bracket group), "executor -> inspector[3]" (fan-out)',
 			}),
 			prompt: Type.Optional(
 				Type.String({
@@ -157,12 +158,7 @@ export function registerChainTool(
 				callerRole,
 				runtime.domainContext,
 			);
-			const steps = parseChain(
-				params.expression,
-				runtime.agentRegistry,
-				runtime.domainContext,
-				callerDef?.domain,
-			);
+			const { steps, episodes } = selectChain(params.expression, await loadNamedChains(ctx.cwd, runtime.chains));
 			const denial = chainDenial(steps, callerRole, runtime);
 			if (denial) return deniedChainResult(denial);
 			injectUserPrompt(steps, params.prompt);
@@ -175,6 +171,10 @@ export function registerChainTool(
 
 			const chainConfig = {
 				signal,
+				episodes,
+			chainAdapter: runtime.chainAdapter,
+				defaultModel: runtime.defaultModel,
+				requesterDomain: callerDef?.domain,
 				steps,
 				projectRoot: ctx.cwd,
 				projectSkills: runtime.projectSkills,
